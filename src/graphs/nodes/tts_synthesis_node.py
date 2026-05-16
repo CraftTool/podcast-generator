@@ -48,6 +48,10 @@ def parse_script(script: str) -> list:
     - **老陈**：... **小宇**：... (加粗格式)
     - 主持人A: ... 主持人B: ...
     - 老陈：... 小宇：...
+    
+    关键处理:
+    - 过滤人物介绍段落
+    - 去除每句话前的角色名（如"小夏，xxxx"→"xxxx"）
     """
     segments = []
     
@@ -57,14 +61,30 @@ def parse_script(script: str) -> list:
     # 清理脚本：移除markdown代码块标记和标题
     lines = script.strip().split('\n')
     cleaned_lines = []
+    in_intro_section = False
+    
     for line in lines:
+        stripped = line.strip()
+        
+        # 跳过人物介绍段落
+        if re.match(r'^#{1,3}\s*(人物|角色|介绍|简介|Profile|Cast)', stripped):
+            in_intro_section = True
+            continue
+        if in_intro_section:
+            # 人物介绍段落遇到空行或下一个标题结束
+            if not stripped or re.match(r'^#{1,6}\s+', stripped):
+                in_intro_section = False
+            else:
+                continue
+        
         # 跳过markdown标题行
-        if re.match(r'^#{1,6}\s+', line.strip()):
+        if re.match(r'^#{1,6}\s+', stripped):
             continue
         # 跳过空行和分隔线
-        if re.match(r'^---+$', line.strip()):
+        if re.match(r'^---+$', stripped) or not stripped:
             continue
         cleaned_lines.append(line)
+    
     script = '\n'.join(cleaned_lines)
     
     # 第一步：统一发言人标签格式
@@ -101,6 +121,16 @@ def parse_script(script: str) -> list:
         text = re.sub(r'【[^】]*】', '', text).strip()  # 移除方括号旁白
         text = re.sub(r'\*([^*]+)\*', r'\1', text).strip()  # 移除星号
         text = re.sub(r'#\s*', '', text).strip()  # 移除#号
+        text = text.strip()
+        
+        # 去除残留的角色名前缀（如"小夏，xxxx"中的"小夏，"）
+        # 匹配：名字 + ，或 ：或 说（道、问、答）
+        text = re.sub(r'^[老中大小李王张刘陈杨黄周吴郑何胡郭林高徐孙朱马唐董罗邓彭于曾程梁董苏卢潘贾魏姜崔白江汪苏谭郝孔邵史万康郝龚\s]{2,5}[，：:,，]\s*', '', text)
+        text = re.sub(r'^[老中大小李王张刘陈杨黄周吴郑何胡郭林高徐孙朱马唐董罗邓彭于曾程梁董苏卢潘贾魏姜崔白江汪苏谭郝孔邵史万康郝龚\s]{2,5}\s*(说|道|问|答|道|喊|叹道)\s*[,:，:]\s*', '', text)
+        
+        # 清理多余的标点和空白
+        text = re.sub(r'^[，,\s]+', '', text)  # 去除开头的逗号空格
+        text = re.sub(r'\s+', ' ', text)  # 合并空格
         text = text.strip()
         
         if not text:
