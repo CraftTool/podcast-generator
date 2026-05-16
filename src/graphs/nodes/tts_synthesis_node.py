@@ -27,8 +27,29 @@ def parse_script(script: str) -> list:
     """
     解析脚本为分段列表
     返回: [{"speaker": "Host A", "text": "..."}, ...]
+    支持多种格式:
+    - [Host A] ... [Host B] ...
+    - 【Host A】 ... 【Host B】 ...
+    - 主持人A: ... 主持人B: ...
+    - Host A: ... Host B: ...
     """
     segments = []
+    
+    if not script or not script.strip():
+        return segments
+    
+    # 尝试多种正则模式匹配发言人
+    patterns = [
+        (r'\[Host\s*[Aa]\]', 'Host A'),
+        (r'\[Host\s*[Bb]\]', 'Host B'),
+        (r'【Host\s*[Aa]】', 'Host A'),
+        (r'【Host\s*[Bb]】', 'Host B'),
+        (r'主持人\s*[Aa][：:]', 'Host A'),
+        (r'主持人\s*[Bb][：:]', 'Host B'),
+        (r'Host\s*[Aa][：:]', 'Host A'),
+        (r'Host\s*[Bb][：:]', 'Host B'),
+    ]
+    
     lines = script.strip().split('\n')
     current_speaker = None
     current_text = []
@@ -38,36 +59,40 @@ def parse_script(script: str) -> list:
         if not line:
             continue
         
-        # 匹配发言人标记
-        host_a_match = re.match(r'\[Host\s*A\]', line, re.IGNORECASE)
-        host_b_match = re.match(r'\[Host\s*B\]', line, re.IGNORECASE)
+        matched_speaker = None
+        match_end = None
         
-        if host_a_match:
+        # 尝试每种模式
+        for pattern, speaker in patterns:
+            match = re.match(pattern, line, re.IGNORECASE)
+            if match:
+                matched_speaker = speaker
+                match_end = match.end()
+                break
+        
+        if matched_speaker:
+            # 保存之前的分段
             if current_speaker and current_text:
-                segments.append({
-                    "speaker": current_speaker,
-                    "text": "".join(current_text).strip()
-                })
-            current_speaker = "Host A"
-            current_text = [line[host_a_match.end():].strip()]
-        elif host_b_match:
-            if current_speaker and current_text:
-                segments.append({
-                    "speaker": current_speaker,
-                    "text": "".join(current_text).strip()
-                })
-            current_speaker = "Host B"
-            current_text = [line[host_b_match.end():].strip()]
+                text = "".join(current_text).strip()
+                if text:
+                    segments.append({
+                        "speaker": current_speaker,
+                        "text": text
+                    })
+            current_speaker = matched_speaker
+            current_text = [line[match_end:].strip()] if match_end else []
         elif current_speaker:
             # 继续当前发言人的内容
             current_text.append(line)
     
     # 添加最后一段
     if current_speaker and current_text:
-        segments.append({
-            "speaker": current_speaker,
-            "text": "".join(current_text).strip()
-        })
+        text = "".join(current_text).strip()
+        if text:
+            segments.append({
+                "speaker": current_speaker,
+                "text": text
+            })
     
     return segments
 
@@ -102,13 +127,27 @@ def tts_synthesis_node(
     desc: 将双人对话脚本分段合成语音并拼接
     integrations: TTS语音合成, 对象存储
     """
+    import logging
+    logger = logging.getLogger(__name__)
+    
     ctx = runtime.context
+    
+    # 调试：打印脚本内容
+    script_preview = state.podcast_script[:500] if state.podcast_script else "(空)"
+    logger.info(f"TTS收到脚本预览: {script_preview}...")
     
     # 解析脚本
     segments = parse_script(state.podcast_script)
     
+    logger.info(f"解析出{len(segments)}个分段")
+    
     if not segments:
-        raise ValueError("脚本解析失败，无有效分段")
+        # 如果解析失败，尝试将整个脚本作为一个分段
+        if state.podcast_script and state.podcast_script.strip():
+            segments = [{"speaker": "Host A", "text": state.podcast_script.strip()}]
+            logger.info("降级处理：将整个脚本作为单段处理")
+        else:
+            raise ValueError("脚本解析失败，无有效分段")
     
     # 初始化TTS客户端
     tts_client = TTSClient(ctx=ctx)
