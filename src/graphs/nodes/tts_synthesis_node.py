@@ -19,76 +19,127 @@ from coze_coding_dev_sdk.s3 import S3SyncStorage
 # 声音映射
 VOICE_MAP = {
     "Host A": "zh_male_m191_uranus_bigtts",      # 男声 - 云舟
-    "Host B": "zh_female_xiaohe_uranus_bigtts"   # 女声 - 晓荷
+    "Host B": "zh_female_xiaohe_uranus_bigtts",   # 女声 - 晓荷
+    "HOST_A": "zh_male_m191_uranus_bigtts",       # 男声 - 大写格式
+    "HOST_B": "zh_female_xiaohe_uranus_bigtts"    # 女声 - 大写格式
 }
+
+
+def normalize_speaker(speaker: str) -> str:
+    """标准化发言人名称"""
+    if not speaker:
+        return "Host A"
+    speaker_upper = speaker.upper()
+    if "HOST_A" in speaker_upper or "A" in speaker_upper:
+        return "Host A"
+    elif "HOST_B" in speaker_upper or "B" in speaker_upper:
+        return "Host B"
+    return "Host A"
 
 
 def parse_script(script: str) -> list:
     """
     解析脚本为分段列表
     返回: [{"speaker": "Host A", "text": "..."}, ...]
-    支持多种格式:
-    - [Host A] ... [Host B] ...
-    - 【Host A】 ... 【Host B】 ...
+    
+    支持的脚本格式:
+    - [HOST_A] ... [HOST_B] ... (大写格式)
+    - [Host A] ... [Host B] ... (标准格式)
+    - **老陈**：... **小宇**：... (加粗格式)
     - 主持人A: ... 主持人B: ...
-    - Host A: ... Host B: ...
+    - 老陈：... 小宇：...
     """
     segments = []
     
     if not script or not script.strip():
         return segments
     
-    # 尝试多种正则模式匹配发言人
-    patterns = [
-        (r'\[Host\s*[Aa]\]', 'Host A'),
-        (r'\[Host\s*[Bb]\]', 'Host B'),
-        (r'【Host\s*[Aa]】', 'Host A'),
-        (r'【Host\s*[Bb]】', 'Host B'),
-        (r'主持人\s*[Aa][：:]', 'Host A'),
-        (r'主持人\s*[Bb][：:]', 'Host B'),
-        (r'Host\s*[Aa][：:]', 'Host A'),
-        (r'Host\s*[Bb][：:]', 'Host B'),
-    ]
-    
+    # 清理脚本：移除markdown代码块标记和标题
     lines = script.strip().split('\n')
-    current_speaker = None
-    current_text = []
-    
+    cleaned_lines = []
     for line in lines:
-        line = line.strip()
-        if not line:
+        # 跳过markdown标题行
+        if re.match(r'^#{1,6}\s+', line.strip()):
+            continue
+        # 跳过空行和分隔线
+        if re.match(r'^---+$', line.strip()):
+            continue
+        cleaned_lines.append(line)
+    script = '\n'.join(cleaned_lines)
+    
+    # 第一步：统一发言人标签格式
+    # 处理 [HOST_A] [HOST_B] 大写格式
+    script = re.sub(r'\[HOST_A\]', '[__HOST_A__]', script, flags=re.IGNORECASE)
+    script = re.sub(r'\[HOST_B\]', '[__HOST_B__]', script, flags=re.IGNORECASE)
+    # 处理 [Host A] [Host B] 标准格式
+    script = re.sub(r'\[Host\s*[Aa]\]', '[__HOST_A__]', script, flags=re.IGNORECASE)
+    script = re.sub(r'\[Host\s*[Bb]\]', '[__HOST_B__]', script, flags=re.IGNORECASE)
+    # 处理 **老陈**：**小宇**：加粗格式
+    script = re.sub(r'\*\*老陈\*\*[：:]?\s*', '[__HOST_A__]', script)
+    script = re.sub(r'\*\*小宇\*\*[：:]?\s*', '[__HOST_B__]', script)
+    # 处理 主持人A: 主持人B: 格式
+    script = re.sub(r'主持人\s*[Aa]\s*[：:]\s*', '[__HOST_A__]', script)
+    script = re.sub(r'主持人\s*[Bb]\s*[：:]\s*', '[__HOST_B__]', script)
+    # 处理 老陈：小宇： 纯名字格式
+    script = re.sub(r'老陈[：:]\s*', '[__HOST_A__]', script)
+    script = re.sub(r'小宇[：:]\s*', '[__HOST_B__]', script)
+    # 处理 老陈： 小宇： 带空格格式
+    script = re.sub(r'老陈\s*[：:]\s*', '[__HOST_A__]', script)
+    script = re.sub(r'小宇\s*[：:]\s*', '[__HOST_B__]', script)
+    
+    # 按发言人标签拆分
+    parts = re.split(r'\[__(?:HOST_[AB])__\]', script)
+    
+    current_speaker = None
+    for part in parts:
+        part = part.strip()
+        if not part:
             continue
         
-        matched_speaker = None
-        match_end = None
+        # 提取文本内容（移除可能的旁白和括号内容）
+        text = re.sub(r'\([^)]*\)', '', part).strip()  # 移除括号旁白
+        text = re.sub(r'【[^】]*】', '', text).strip()  # 移除方括号旁白
+        text = re.sub(r'\*([^*]+)\*', r'\1', text).strip()  # 移除星号
+        text = re.sub(r'#\s*', '', text).strip()  # 移除#号
+        text = text.strip()
         
-        # 尝试每种模式
-        for pattern, speaker in patterns:
-            match = re.match(pattern, line, re.IGNORECASE)
-            if match:
-                matched_speaker = speaker
-                match_end = match.end()
-                break
+        if not text:
+            continue
         
-        if matched_speaker:
-            # 保存之前的分段
-            if current_speaker and current_text:
-                text = "".join(current_text).strip()
-                if text:
-                    segments.append({
-                        "speaker": current_speaker,
-                        "text": text
-                    })
-            current_speaker = matched_speaker
-            current_text = [line[match_end:].strip()] if match_end else []
-        elif current_speaker:
-            # 继续当前发言人的内容
-            current_text.append(line)
-    
-    # 添加最后一段
-    if current_speaker and current_text:
-        text = "".join(current_text).strip()
-        if text:
+        # 确定发言人（基于位置）
+        if current_speaker is None:
+            current_speaker = "Host A"
+        else:
+            # 交替切换发言人
+            current_speaker = "Host B" if current_speaker == "Host A" else "Host A"
+        
+        # 分割长文本为多个分段（每段不超过200字）
+        max_chars = 200
+        if len(text) > max_chars:
+            # 按句子分割
+            sentences = re.split(r'[。！？\.\!\?]', text)
+            current_text = ""
+            for sentence in sentences:
+                sentence = sentence.strip()
+                if not sentence:
+                    continue
+                if len(current_text) + len(sentence) + 1 <= max_chars:
+                    current_text += sentence + "。"
+                else:
+                    if current_text:
+                        segments.append({
+                            "speaker": current_speaker,
+                            "text": current_text.strip()
+                        })
+                        # 交替切换发言人
+                        current_speaker = "Host B" if current_speaker == "Host A" else "Host A"
+                    current_text = sentence + "。"
+            if current_text.strip():
+                segments.append({
+                    "speaker": current_speaker,
+                    "text": current_text.strip()
+                })
+        else:
             segments.append({
                 "speaker": current_speaker,
                 "text": text
